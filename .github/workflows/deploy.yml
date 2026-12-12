@@ -1,0 +1,45 @@
+name: Deploy Classic Radio to GitHub Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble app from compressed parts (if present)
+        run: |
+          if [ ! -f parts/SHA256 ]; then echo "parts 없음 - index.html 그대로 사용"; exit 0; fi
+          n=$(ls parts/part*.bin | wc -l); want=$(cat parts/COUNT)
+          echo "parts: $n / $want"
+          if [ "$n" != "$want" ]; then echo "아직 업로드 중 - 게시 건너뜀"; echo "SKIP=1" >> $GITHUB_ENV; exit 0; fi
+          cat $(ls parts/part*.bin | sort) > app.html.xz
+          echo "$(cat parts/SHA256)  app.html.xz" | sha256sum -c -
+          xz -d app.html.xz
+          mv app.html index.html
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git rm -rq parts
+          git add index.html
+          git commit -qm "build: 압축 파트를 index.html로 조립" || echo "변경 없음"
+          git push origin HEAD:main
+      - name: Validate
+        if: env.SKIP != '1'
+        run: |
+          test -f index.html
+          python3 -c "import re;h=open('index.html',encoding='utf-8').read();n=len(re.findall(r'\"no\": ?\"CLS-',h));print('episodes',n);assert n==150"
+      - name: Publish to gh-pages
+        if: env.SKIP != '1'
+        run: |
+          mkdir _site && cp index.html _site/ && touch _site/.nojekyll
+          cd _site
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "deploy ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
